@@ -61,10 +61,6 @@ def get_market_price(wine_name: str, cache: dict, client: httpx.Client) -> float
     return None
 
 def fetch_catawiki_italian_wines(client: httpx.Client) -> list:
-    """
-    Legge la pagina pubblica della categoria Vini Italiani su Catawiki
-    ed estrae i lotti visibili (titolo, offerta attuale, link).
-    """
     url = "https://www.catawiki.com/it/c/465-vini-italiani"
     lots = []
     try:
@@ -78,12 +74,11 @@ def fetch_catawiki_italian_wines(client: httpx.Client) -> list:
             text = a.get_text(" ", strip=True)
             bid = parse_price(text)
             if bid and len(text) > 10:
-                # Pulisce un po' il titolo rimuovendo cifre finali di offerta
                 title = re.sub(r"€\s*\d+.*", "", text).strip()[:80]
                 lots.append({
                     "title": title,
                     "current_bid": bid,
-                    "shipping": 18.0,  # Stima media spedizione EU/IT
+                    "shipping": 18.0,
                     "bottles": 1,
                     "url": full_url,
                 })
