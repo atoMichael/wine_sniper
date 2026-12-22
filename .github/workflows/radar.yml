@@ -1,35 +1,31 @@
 name: VinoSniper Radar
-
 on:
+  workflow_dispatch:
   schedule:
-    - cron: '*/30 * * * *' # Ogni 30 minuti
-  workflow_dispatch: # Avvio manuale dalla tab Actions
+    - cron: "0 */6 * * *"
 
 permissions:
   contents: write
 
 jobs:
-  scan:
+  run-radar:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install httpx beautifulsoup4
-
-      - name: Run radar script
-        run: python radar.py
-
-      - name: Commit updated data.json
+          python-version: "3.11"
+      - name: Install Playwright and Chromium
         run: |
-          git config --global user.name "VinoSniper Bot"
-          git config --global user.email "bot@vinosniper.local"
-          git add data.json cache_prezzi.json
-          git commit -m "Aggiorna aste e margini" || exit 0
+          python -m pip install --upgrade pip
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Run radar
+        run: python radar.py
+      - name: Commit and push updated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data.json catawiki_export.json catawiki_export.csv
+          git diff --staged --quiet || git commit -m "chore: update catawiki radar data"
           git push
