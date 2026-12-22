@@ -1,186 +1,203 @@
-import json
+import asyncio
 import os
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote_plus
-import httpx
-from bs4 import BeautifulSoup
-from playwright.sync_api import sync_playwright
+from pathlib import Path
+from typing import Any
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
-}
+from playwright.async_api import async_playwright
 
-CACHE_FILE = "cache_prezzi.json"
-OUT_FILE = "data.json"
-MIN_MARGIN_EUR = 15.0
-CATAWIKI_URL = "https://www.catawiki.com/it/c/443-vini"
+from export_utils import (
+    export_catawiki_files,
+    extract_bottle_ml,
+    extract_vintage,
+    init_sqlite_db,
+    lookup_sqlite_price,
+    make_wine_key,
+    parse_price_eur,
+    write_json_atomic,
+)
 
+CATAWIKI_URL = os.getenv(
+    "CATAWIKI_URL",
+    "https://www.catawiki.com/en/c/443-wine",
+)
+DB_PATH = Path(os.getenv("WINE_DB_PATH", "wine_prices.sqlite"))
+DATA_JSON_PATH = Path(os.getenv("DATA_JSON_PATH", "data.json"))
+EXPORT_JSON_PATH = Path(os.getenv("EXPORT_JSON_PATH", "catawiki_export.json"))
+EXPORT_CSV_PATH = Path(os.getenv("EXPORT_CSV_PATH", "catawiki_export.csv"))
 
-def load_json(path, default):
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return default
-
-
-def save_json(path, data):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def parse_price(text: str):
-    if not text:
-        return None
-    cleaned = text.replace(".", "").replace(",", ".")
-    m = re.search(r"(\d+(?:\.\d{1,2})?)", cleaned)
-    return float(m.group(1)) if m else None
+CATAWIKI_FEE_RATE = float(os.getenv("CATAWIKI_FEE_RATE", "0.09"))
+MIN_MARGIN_PCT = float(os.getenv("MIN_MARGIN_PCT", "25.0"))
+MAX_LOTS = int(os.getenv("MAX_LOTS", "60"))
+HEADLESS = os.getenv("PLAYWRIGHT_HEADLESS", "true").lower() != "false"
 
 
-def clean_wine_query(title: str) -> str:
-    q = title
-    q = re.sub(r"(?i)spedizione gratuita", "", q)
-    q = re.sub(r"(?i)\b\d+\s*x\b", "", q)
-    q = re.sub(r"(?i)\b\d+\s*(?:bottigli[ae]|magnum|cl|ml|l)\b", "", q)
-    q = re.sub(r"\(.*?\)", "", q)
-    q = q.replace("-", " ").replace(",", " ")
-    q = " ".join(q.split())
-    return " ".join(q.split()[:5])
+async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) -> list[dict[str, Any]]:
+    lots: list[dict[str, Any]] = []
 
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=HEADLESS)
+        context = await browser.new_context(
+            locale="en-GB",
+            user_agent=(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+        )
+        page = await context.new_page()
+        await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        await page.wait_for_timeout(4500)
 
-def get_market_price(wine_name: str, cache: dict, client: httpx.Client):
-    query = clean_wine_query(wine_name)
-    key = query.strip().lower()
-    if not key:
-        return None
+        # Scroll leggero per idratare le card lazy-loaded
+        for _ in range(3):
+            await page.mouse.wheel(0, 1400)
+            await page.wait_for_timeout(1200)
 
-    if key in cache and cache[key].get("min_price") is not None:
-        return cache[key]["min_price"]
+        raw_cards = await page.evaluate(
+            """() => {
+                const anchors = Array.from(document.querySelectorAll('a[href*="/l/"]'));
+                const seen = new Set();
+                const out = [];
+                for (const a of anchors) {
+                    const href = a.getAttribute('href') || '';
+                    if (!href.includes('/l/')) continue;
+                    const fullUrl = href.startsWith('http') ? href : 'https://www.catawiki.com' + href;
+                    if (seen.has(fullUrl)) continue;
+                    seen.add(fullUrl);
 
-    url = f"https://www.enosearcher.it/catalogue/search/?search={quote_plus(query)}"
-    try:
-        r = client.get(url, timeout=12.0)
-        print(f"[ENO] {r.status_code} -> {query}")
-        if r.status_code != 200:
-            return None
-        soup = BeautifulSoup(r.text, "html.parser")
-        prices = []
-        for m in re.findall(r"(\d{1,4}[.,]\d{2})\s*€", soup.get_text(" ")):
-            val = parse_price(m)
-            if val and 15.0 <= val <= 15000.0:
-                prices.append(val)
-        if prices:
-            min_p = min(prices)
-            cache[key] = {
-                "min_price": min_p,
-                "checked_at": datetime.now(timezone.utc).isoformat(),
+                    const card = a.closest('article, li, [data-testid*="lot"], div') || a;
+                    const text = (card.innerText || a.innerText || '').trim();
+                    const lines = text.split('\\n').map(s => s.trim()).filter(Boolean);
+                    const title = lines[0] || a.getAttribute('title') || '';
+                    if (title.length < 4) continue;
+
+                    out.push({
+                        url: fullUrl,
+                        title,
+                        raw_text: text.slice(0, 600),
+                    });
+                }
+                return out;
+            }"""
+        )
+        await browser.close()
+
+    for idx, card in enumerate(raw_cards[:limit], start=1):
+        url_str = card["url"]
+        m_id = re.search(r"/l/(\d+)", url_str)
+        lot_id = m_id.group(1) if m_id else f"cw_{idx}"
+
+        title = " ".join(card["title"].split())
+        vintage = extract_vintage(title)
+        bottle_ml = extract_bottle_ml(title)
+
+        bid_matches = re.findall(r"(?:€|EUR)\s*([0-9][0-9.,\s]*)|([0-9][0-9.,\s]*)\s*(?:€|EUR)", card["raw_text"])
+        parsed_bids = [
+            val for left, right in bid_matches
+            if (val := parse_price_eur(left or right)) is not None and 5.0 <= val <= 50000.0
+        ]
+        current_bid = parsed_bids[-1] if parsed_bids else None
+
+        lots.append(
+            {
+                "id": lot_id,
+                "title": title,
+                "vintage": vintage,
+                "bottle_ml": bottle_ml,
+                "current_bid_eur": current_bid,
+                "url": url_str,
             }
-            return min_p
-    except Exception as e:
-        print(f"[ENO ERR] {e}")
-    return None
-
-
-def fetch_catawiki_wines_playwright() -> list:
-    lots = []
-    seen_urls = set()
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
-        context = browser.new_context(locale="it-IT")
-        page = context.new_page()
-        try:
-            resp = page.goto(CATAWIKI_URL, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(4000)
-            status = resp.status if resp else None
-            print(f"[CW] status={status} title={page.title()!r}")
-            if status != 200:
-                return []
-
-            anchors = page.locator('a[href*="/it/l/"]')
-            count = anchors.count()
-            print(f"[CW] link trovati={count}")
-
-            for i in range(count):
-                a = anchors.nth(i)
-                href = a.get_attribute("href") or ""
-                if not href:
-                    continue
-                full_url = href if href.startswith("http") else f"https://www.catawiki.com{href}"
-                if full_url in seen_urls:
-                    continue
-
-                text = " ".join((a.inner_text() or "").split())
-                bid = parse_price(text)
-                if bid and len(text) > 10:
-                    seen_urls.add(full_url)
-                    title = re.sub(r"€\s*\d+.*", "", text).strip()[:80]
-                    lots.append({
-                        "title": title,
-                        "current_bid": bid,
-                        "shipping": 18.0,
-                        "bottles": 1,
-                        "url": full_url,
-                    })
-        except Exception as e:
-            print(f"[CW ERR] {e}")
-        finally:
-            browser.close()
+        )
 
     return lots
 
 
-def main():
-    cache = load_json(CACHE_FILE, {})
-    existing_out = load_json(OUT_FILE, {"updated_at": "", "count": 0, "deals": []})
-    deals = []
-    matched_count = 0
+def evaluate_lots(lots: list[dict[str, Any]], db_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    deals: list[dict[str, Any]] = []
+    needs_review: list[dict[str, Any]] = []
 
-    raw_lots = fetch_catawiki_wines_playwright()
-    raw_count = len(raw_lots)
+    for lot in lots:
+        title = lot["title"]
+        vintage = lot["vintage"]
+        bottle_ml = lot["bottle_ml"]
+        current_bid = lot["current_bid_eur"]
+        wine_key = make_wine_key(title, vintage, bottle_ml)
 
-    if raw_count == 0:
-        print("[GUARD] raw_count=0: mantengo data.json invariato.")
+        anchor = lookup_sqlite_price(db_path, wine_key)
+        market_price: float | None = None
+        price_source = "none"
+        confidence = "unmatched"
+
+        if anchor is not None:
+            market_price, price_source, _ = anchor
+            confidence = "high" if vintage else "medium"
+
+        max_bid_eur: float | None = None
+        margin_pct: float | None = None
+        bucket = "needs_review"
+
+        if market_price is not None and market_price > 0:
+            max_bid_eur = round(market_price / (1.0 + CATAWIKI_FEE_RATE) * (1.0 - MIN_MARGIN_PCT / 100.0), 2)
+            if current_bid is not None and current_bid > 0:
+                effective_cost = current_bid * (1.0 + CATAWIKI_FEE_RATE)
+                margin_pct = round(((market_price - effective_cost) / market_price) * 100.0, 2)
+                if confidence == "high" and margin_pct >= MIN_MARGIN_PCT:
+                    bucket = "deals"
+
+        enriched = {
+            **lot,
+            "wine_key": wine_key,
+            "market_price_eur": market_price,
+            "price_source": price_source,
+            "confidence": confidence,
+            "max_bid_eur": max_bid_eur,
+            "margin_pct": margin_pct,
+            "bucket": bucket,
+        }
+
+        if bucket == "deals":
+            deals.append(enriched)
+        else:
+            needs_review.append(enriched)
+
+    deals.sort(key=lambda x: x.get("margin_pct") or -999, reverse=True)
+    return deals, needs_review
+
+
+async def main() -> None:
+    init_sqlite_db(DB_PATH)
+    lots = await fetch_catawiki_lots()
+
+    deals, needs_review = evaluate_lots(lots, DB_PATH)
+
+    # Guard-rail: non sovrascrivere data.json se lo scraping fallisce del tutto
+    if not lots and DATA_JSON_PATH.exists():
+        print("[WARN] 0 lotti estratti da Catawiki: mantengo data.json esistente.")
         return
 
-    with httpx.Client(headers=HEADERS, follow_redirects=True) as client:
-        for lot in raw_lots[:25]:
-            market_price = get_market_price(lot["title"], cache, client)
-            if not market_price:
-                continue
-            matched_count += 1
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "source": CATAWIKI_URL,
+        "fee_rate": CATAWIKI_FEE_RATE,
+        "min_margin_pct": MIN_MARGIN_PCT,
+        "counts": {
+            "total": len(lots),
+            "deals": len(deals),
+            "needs_review": len(needs_review),
+        },
+        "deals": deals,
+        "needs_review": needs_review,
+    }
 
-            total_cw = (lot["current_bid"] * 1.09) + lot["shipping"]
-            market_total = market_price * lot["bottles"]
-            margin_eur = round(market_total - total_cw, 2)
-            margin_pct = round((margin_eur / market_total) * 100, 1) if market_total > 0 else 0
-
-            if margin_eur >= MIN_MARGIN_EUR:
-                deals.append({
-                    **lot,
-                    "enosearcher_min": market_price,
-                    "total_catawiki": round(total_cw, 2),
-                    "margin_eur": margin_eur,
-                    "margin_pct": margin_pct,
-                    "max_bid": round(max(0, (market_total - lot["shipping"]) / 1.09), 2),
-                })
-
-    deals.sort(key=lambda x: x["margin_eur"], reverse=True)
-    save_json(CACHE_FILE, cache)
-    save_json(OUT_FILE, {
-        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "count": len(deals),
-        "raw_count": raw_count,
-        "matched_count": matched_count,
-        "deals": deals if deals else existing_out.get("deals", []),
-    })
-    print(f"[SUMMARY] raw={raw_count} matched={matched_count} deals={len(deals)}")
+    write_json_atomic(DATA_JSON_PATH, payload)
+    exported = export_catawiki_files(payload, EXPORT_JSON_PATH, EXPORT_CSV_PATH)
+    print(
+        f"[OK] Lotti={len(lots)} | deals={len(deals)} | needs_review={len(needs_review)} | "
+        f"export={len(exported)} -> {EXPORT_CSV_PATH}, {EXPORT_JSON_PATH}"
+    )
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
