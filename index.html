@@ -1,118 +1,334 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="it">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VinoSniper Radar</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VinoSniper — Catawiki Radar</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --text: #eef1f6;
+      --muted: #9aa3b2;
+      --accent: #c89d54;
+      --border: #282d38;
+      --ok: #2ea043;
+      --warn: #d29922;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .meta { color: var(--muted); font-size: 0.9rem; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+    button, input {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      padding: 8px 12px;
+      font-size: 0.9rem;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #111;
+      border-color: var(--accent);
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .kpi .label { color: var(--muted); font-size: 0.8rem; }
+    .kpi .val { font-size: 1.4rem; font-weight: 700; margin-top: 4px; }
+    h2 { font-size: 1.1rem; margin: 24px 0 10px; }
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }
+    td.title-col { white-space: normal; min-width: 260px; }
+    a { color: var(--accent); text-decoration: none; }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    .badge.high { background: rgba(46, 160, 67, 0.2); color: #6ee787; }
+    .badge.medium, .badge.low { background: rgba(210, 153, 34, 0.2); color: #f2cc60; }
+    .badge.unmatched { background: rgba(154, 163, 178, 0.2); color: #cbd5e1; }
+  </style>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
-  <div class="max-w-5xl mx-auto px-4 py-6">
-    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6 pb-4 border-b border-slate-800">
-      <div>
-        <h1 class="text-2xl font-bold tracking-tight text-amber-400">VinoSniper Radar</h1>
-        <p class="text-xs text-slate-400">Aste Catawiki filtrate vs prezzi minimi Enosearcher</p>
-      </div>
-      <div class="flex items-center gap-3 text-xs">
-        <span id="last-updated" class="text-slate-400">Aggiornamento: —</span>
-        <button onclick="loadDeals()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
-          Ricarica
-        </button>
-      </div>
-    </header>
-
-    <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <p class="text-xs text-slate-400">Affari trovati</p>
-        <p id="kpi-count" class="text-2xl font-bold text-white mt-1">0</p>
-      </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <p class="text-xs text-slate-400">Margine migliore</p>
-        <p id="kpi-best" class="text-2xl font-bold text-emerald-400 mt-1">0 €</p>
-      </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 col-span-2 sm:col-span-1">
-        <label class="text-xs text-slate-400 block mb-1" for="min-margin">Filtra margine minimo (€)</label>
-        <input id="min-margin" type="number" value="0" oninput="renderDeals()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm text-white focus:outline-none focus:border-amber-400" />
-      </div>
+<body>
+  <header>
+    <div>
+      <h1>VinoSniper Radar</h1>
+      <div class="meta" id="meta-line">Caricamento data.json...</div>
     </div>
-
-    <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-      <div class="overflow-x-auto">
-        <table class="w-full text-left border-collapse text-sm">
-          <thead>
-            <tr class="bg-slate-800/70 text-slate-300 text-xs uppercase tracking-wider">
-              <th class="px-4 py-3">Vino / Lotto</th>
-              <th class="px-4 py-3 text-right">Offerta</th>
-              <th class="px-4 py-3 text-right">Tot. CW</th>
-              <th class="px-4 py-3 text-right">Enosearcher</th>
-              <th class="px-4 py-3 text-right">Margine</th>
-              <th class="px-4 py-3 text-right">Max Bid</th>
-              <th class="px-4 py-3 text-center">Link</th>
-            </tr>
-          </thead>
-          <tbody id="deals-tbody" class="divide-y divide-slate-800">
-            <tr>
-              <td colspan="7" class="px-4 py-8 text-center text-slate-400">Caricamento dati...</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+    <div class="toolbar" style="margin:0;">
+      <button id="btn-refresh" type="button">Ricarica</button>
+      <button id="btn-export-csv" class="primary" type="button">Scarica lista CSV</button>
+      <button id="btn-export-json" type="button">Scarica lista JSON</button>
     </div>
+  </header>
+
+  <div class="toolbar">
+    <input id="search-input" type="search" placeholder="Filtra per vino, annata o ID..." style="min-width:260px;" />
+  </div>
+
+  <section class="kpis">
+    <div class="kpi"><div class="label">Lotti totali</div><div class="val" id="kpi-total">0</div></div>
+    <div class="kpi"><div class="label">Deals verificati</div><div class="val" id="kpi-deals">0</div></div>
+    <div class="kpi"><div class="label">Needs review</div><div class="val" id="kpi-review">0</div></div>
+  </section>
+
+  <h2>Deals verificati</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Lotto</th><th>Anno</th><th>ml</th><th>Offerta €</th><th>Mercato €</th><th>Max Bid €</th><th>Margine %</th><th>Fonte</th><th>Link</th>
+        </tr>
+      </thead>
+      <tbody id="tbody-deals"></tbody>
+    </table>
+  </div>
+
+  <h2>Needs review (senza anchor o da verificare)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Lotto</th><th>Anno</th><th>ml</th><th>Offerta €</th><th>Mercato €</th><th>Confidenza</th><th>Fonte</th><th>Link</th>
+        </tr>
+      </thead>
+      <tbody id="tbody-review"></tbody>
+    </table>
   </div>
 
   <script>
-    let allDeals = [];
+    const EXPORT_FIELDS = [
+      "id",
+      "title",
+      "vintage",
+      "bottle_ml",
+      "current_bid_eur",
+      "market_price_eur",
+      "price_source",
+      "confidence",
+      "max_bid_eur",
+      "margin_pct",
+      "bucket",
+      "url",
+    ];
 
-    async function loadDeals() {
-      const tbody = document.getElementById('deals-tbody');
-      try {
-        const res = await fetch('./data.json?t=' + Date.now());
-        const data = await res.json();
-        allDeals = data.deals || [];
+    function collectCatawikiLots(payload) {
+      const data = payload || window.RADAR_DATA || {};
+      const buckets = [
+        ["deals", Array.isArray(data.deals) ? data.deals : []],
+        ["needs_review", Array.isArray(data.needs_review) ? data.needs_review : []],
+        ["watchlist", Array.isArray(data.watchlist) ? data.watchlist : []],
+        ["lots", Array.isArray(data.lots) ? data.lots : []],
+      ];
 
-        const updatedEl = document.getElementById('last-updated');
-        if (data.updated_at) {
-          const dt = new Date(data.updated_at);
-          updatedEl.textContent = 'Aggiornato: ' + dt.toLocaleString('it-IT');
-        } else {
-          updatedEl.textContent = 'In attesa della prima scansione';
+      const seen = new Set();
+      const rows = [];
+      for (const [bucket, items] of buckets) {
+        for (const item of items) {
+          const key = String(item.id || item.url || item.title || "").trim();
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          rows.push({
+            id: item.id ?? "",
+            title: item.title ?? "",
+            vintage: item.vintage ?? "",
+            bottle_ml: item.bottle_ml ?? 750,
+            current_bid_eur: item.current_bid_eur ?? item.price_eur ?? "",
+            market_price_eur: item.market_price_eur ?? item.min_price ?? "",
+            price_source: item.price_source ?? item.source ?? "none",
+            confidence: item.confidence ?? "unmatched",
+            max_bid_eur: item.max_bid_eur ?? "",
+            margin_pct: item.margin_pct ?? "",
+            bucket: item.bucket ?? bucket,
+            url: item.url ?? "",
+          });
         }
-        renderDeals();
-      } catch (e) {
-        tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-rose-400">Errore nel caricamento di data.json</td></tr>';
       }
+      return rows;
     }
 
-    function renderDeals() {
-      const minMargin = parseFloat(document.getElementById('min-margin').value) || 0;
-      const filtered = allDeals.filter(d => d.margin_eur >= minMargin);
+    function toCsv(rows) {
+      const escapeCell = (val) => {
+        const s = String(val ?? "");
+        return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const lines = [
+        EXPORT_FIELDS.join(","),
+        ...rows.map((r) => EXPORT_FIELDS.map((f) => escapeCell(r[f])).join(",")),
+      ];
+      return "\uFEFF" + lines.join("\n");
+    }
 
-      document.getElementById('kpi-count').textContent = filtered.length;
-      const best = filtered.length ? Math.max(...filtered.map(d => d.margin_eur)) : 0;
-      document.getElementById('kpi-best').textContent = best.toFixed(0) + ' €';
+    function triggerDownload(content, filename, mimeType) {
+      const blob = new Blob([content], { type: mimeType });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(href);
+    }
 
-      const tbody = document.getElementById('deals-tbody');
-      if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">Nessun lotto sopra questa soglia al momento. Lancia il workflow su GitHub Actions!</td></tr>';
+    async function downloadCatawikiList(format = "csv") {
+      let data = window.RADAR_DATA;
+      if (!data) {
+        const res = await fetch("./data.json", { cache: "no-store" });
+        if (!res.ok) throw new Error(`Impossibile leggere data.json (${res.status})`);
+        data = await res.json();
+        window.RADAR_DATA = data;
+      }
+
+      const rows = collectCatawikiLots(data);
+      const stamp = new Date().toISOString().slice(0, 10);
+      if (format === "json") {
+        triggerDownload(JSON.stringify(rows, null, 2), `catawiki_lista_${stamp}.json`, "application/json;charset=utf-8");
         return;
       }
-
-      tbody.innerHTML = filtered.map(d => `
-        <tr class="hover:bg-slate-800/40 transition">
-          <td class="px-4 py-3 font-medium text-slate-100 max-w-xs truncate" title="${d.title}">${d.title}</td>
-          <td class="px-4 py-3 text-right">${d.current_bid.toFixed(0)} €</td>
-          <td class="px-4 py-3 text-right text-slate-300">${d.total_catawiki.toFixed(0)} €</td>
-          <td class="px-4 py-3 text-right text-amber-300">${d.enosearcher_min.toFixed(0)} €</td>
-          <td class="px-4 py-3 text-right font-semibold text-emerald-400">+${d.margin_eur.toFixed(0)} € <span class="text-xs font-normal text-emerald-300/80">(${d.margin_pct}%)</span></td>
-          <td class="px-4 py-3 text-right text-sky-300 font-medium">${d.max_bid.toFixed(0)} €</td>
-          <td class="px-4 py-3 text-center">
-            <a href="${d.url}" target="_blank" rel="noopener" class="inline-block px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition">Asta</a>
-          </td>
-        </tr>
-      `).join('');
+      triggerDownload(toCsv(rows), `catawiki_lista_${stamp}.csv`, "text/csv;charset=utf-8");
     }
 
-    loadDeals();
+    function fmtEur(v) {
+      return typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "—";
+    }
+
+    function renderTables() {
+      const data = window.RADAR_DATA || {};
+      const q = (document.getElementById("search-input").value || "").trim().toLowerCase();
+
+      const matchFilter = (item) => {
+        if (!q) return true;
+        const hay = `${item.id || ""} ${item.title || ""} ${item.vintage || ""}`.toLowerCase();
+        return hay.includes(q);
+      };
+
+      const deals = (data.deals || []).filter(matchFilter);
+      const review = (data.needs_review || []).filter(matchFilter);
+
+      document.getElementById("kpi-total").textContent = (data.deals?.length || 0) + (data.needs_review?.length || 0);
+      document.getElementById("kpi-deals").textContent = data.deals?.length || 0;
+      document.getElementById("kpi-review").textContent = data.needs_review?.length || 0;
+      document.getElementById("meta-line").textContent = data.generated_at
+        ? `Ultimo aggiornamento: ${data.generated_at} · Fee ${((data.fee_rate || 0) * 100).toFixed(1)}%`
+        : "Nessun timestamp disponibile";
+
+      const dealsBody = document.getElementById("tbody-deals");
+      dealsBody.innerHTML = deals.map((d) => `
+        <tr>
+          <td class="title-col">${escapeHtml(d.title)}</td>
+          <td>${escapeHtml(d.vintage || "—")}</td>
+          <td>${escapeHtml(d.bottle_ml || 750)}</td>
+          <td>${fmtEur(d.current_bid_eur)}</td>
+          <td>${fmtEur(d.market_price_eur)}</td>
+          <td>${fmtEur(d.max_bid_eur)}</td>
+          <td>${typeof d.margin_pct === "number" ? d.margin_pct.toFixed(1) + "%" : "—"}</td>
+          <td>${escapeHtml(d.price_source || "none")}</td>
+          <td>${d.url ? `<a href="${escapeAttr(d.url)}" target="_blank" rel="noopener">Apri</a>` : "—"}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="9">Nessun deal verificato al momento.</td></tr>`;
+
+      const reviewBody = document.getElementById("tbody-review");
+      reviewBody.innerHTML = review.map((r) => {
+        const conf = r.confidence || "unmatched";
+        return `
+          <tr>
+            <td class="title-col">${escapeHtml(r.title)}</td>
+            <td>${escapeHtml(r.vintage || "—")}</td>
+            <td>${escapeHtml(r.bottle_ml || 750)}</td>
+            <td>${fmtEur(r.current_bid_eur)}</td>
+            <td>${fmtEur(r.market_price_eur)}</td>
+            <td><span class="badge ${escapeAttr(conf)}">${escapeHtml(conf)}</span></td>
+            <td>${escapeHtml(r.price_source || "none")}</td>
+            <td>${r.url ? `<a href="${escapeAttr(r.url)}" target="_blank" rel="noopener">Apri</a>` : "—"}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="8">Nessun lotto in revisione.</td></tr>`;
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function escapeAttr(s) {
+      return escapeHtml(s).replace(/'/g, "&#39;");
+    }
+
+    async function loadRadarData() {
+      try {
+        const res = await fetch("./data.json", { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        window.RADAR_DATA = await res.json();
+      } catch (err) {
+        document.getElementById("meta-line").textContent = `Errore caricamento data.json: ${err.message}`;
+        window.RADAR_DATA = { deals: [], needs_review: [] };
+      }
+      renderTables();
+    }
+
+    document.getElementById("btn-refresh").addEventListener("click", loadRadarData);
+    document.getElementById("search-input").addEventListener("input", renderTables);
+    document.getElementById("btn-export-csv").addEventListener("click", () => {
+      downloadCatawikiList("csv").catch((err) => alert(err.message));
+    });
+    document.getElementById("btn-export-json").addEventListener("click", () => {
+      downloadCatawikiList("json").catch((err) => alert(err.message));
+    });
+
+    loadRadarData();
   </script>
 </body>
 </html>
