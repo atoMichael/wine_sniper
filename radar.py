@@ -62,7 +62,7 @@ def get_market_price(wine_name: str, cache: dict, client: httpx.Client):
     return None
 
 def fetch_catawiki_italian_wines(client: httpx.Client) -> list:
-    url = "https://www.catawiki.com/it/c/465-vini-italiani"
+    url = "https://www.catawiki.com/it/c/443-vini"
     lots = []
     try:
         r = client.get(url, timeout=15.0)
