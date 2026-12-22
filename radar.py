@@ -1,4 +1,3 @@
-cat << 'EOF' > radar.py
 import json
 import os
 import re
