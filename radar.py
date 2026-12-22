@@ -42,15 +42,30 @@ def parse_price(text: str):
     return float(m.group(1)) if m else None
 
 
+def clean_wine_query(title: str) -> str:
+    q = title
+    q = re.sub(r"(?i)spedizione gratuita", "", q)
+    q = re.sub(r"(?i)\b\d+\s*x\b", "", q)
+    q = re.sub(r"(?i)\b\d+\s*(?:bottigli[ae]|magnum|cl|ml|l)\b", "", q)
+    q = re.sub(r"\(.*?\)", "", q)
+    q = q.replace("-", " ").replace(",", " ")
+    q = " ".join(q.split())
+    return " ".join(q.split()[:5])
+
+
 def get_market_price(wine_name: str, cache: dict, client: httpx.Client):
-    key = wine_name.strip().lower()
+    query = clean_wine_query(wine_name)
+    key = query.strip().lower()
+    if not key:
+        return None
+
     if key in cache and cache[key].get("min_price") is not None:
         return cache[key]["min_price"]
 
-    url = f"https://www.enosearcher.it/ricerca?q={quote_plus(wine_name)}"
+    url = f"https://www.enosearcher.it/catalogue/search/?search={quote_plus(query)}"
     try:
         r = client.get(url, timeout=12.0)
-        print(f"[ENO] {r.status_code} -> {wine_name[:40]}")
+        print(f"[ENO] {r.status_code} -> {query}")
         if r.status_code != 200:
             return None
         soup = BeautifulSoup(r.text, "html.parser")
@@ -61,7 +76,10 @@ def get_market_price(wine_name: str, cache: dict, client: httpx.Client):
                 prices.append(val)
         if prices:
             min_p = min(prices)
-            cache[key] = {"min_price": min_p, "checked_at": datetime.now(timezone.utc).isoformat()}
+            cache[key] = {
+                "min_price": min_p,
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+            }
             return min_p
     except Exception as e:
         print(f"[ENO ERR] {e}")
