@@ -98,6 +98,12 @@
       <option value="needs_review">Solo needs_review</option>
       <option value="catalog">Catalogo / senza bucket</option>
     </select>
+    <select id="sort-select">
+      <option value="default">Ordine originale</option>
+      <option value="closing_asc">Scadenza: prima in chiusura</option>
+      <option value="bid_desc">Offerta: più alta</option>
+      <option value="price_desc">Prezzo rif.: più alto</option>
+    </select>
     <label style="display:flex;gap:6px;align-items:center;color:var(--muted);font-size:0.85rem;">
       <input id="only-priced" type="checkbox" /> Solo con prezzo JSON
     </label>
@@ -112,6 +118,7 @@
           <th>ml</th>
           <th>Offerta €</th>
           <th>Prezzo rif. (JSON)</th>
+          <th>Scadenza</th>
           <th>Stato</th>
           <th>Link</th>
         </tr>
@@ -123,7 +130,7 @@
   <script>
     const EXPORT_FIELDS = [
       "id", "title", "vintage", "bottle_ml", "current_bid_eur",
-      "ref_price_eur", "bucket", "url"
+      "ref_price_eur", "ends_raw", "ends_ts", "bucket", "url"
     ];
 
     let externalPriceMap = new Map();
@@ -214,6 +221,8 @@
             bottle_ml: toFiniteNumber(item.bottle_ml ?? item.volume_ml) ?? 750,
             current_bid_eur: toFiniteNumber(item.current_bid_eur ?? item.bid_eur ?? item.current_bid),
             ref_price_eur: refPrice,
+            ends_raw: item.ends_raw ?? item.closing_time ?? "",
+            ends_ts: toFiniteNumber(item.ends_ts),
             bucket: item.bucket ?? bucket,
             url,
           });
@@ -228,8 +237,9 @@
       const ml = document.getElementById("ml-select").value;
       const bucket = document.getElementById("bucket-select").value;
       const onlyPriced = document.getElementById("only-priced").checked;
+      const sortMode = document.getElementById("sort-select").value;
 
-      return collectLots(window.RADAR_DATA).filter((r) => {
+      const rows = collectLots(window.RADAR_DATA).filter((r) => {
         if (q && !`${r.id} ${r.title} ${r.vintage}`.toLowerCase().includes(q)) return false;
         if (vintage && r.vintage !== vintage) return false;
         if (ml && String(r.bottle_ml) !== ml) return false;
@@ -237,6 +247,20 @@
         if (onlyPriced && typeof r.ref_price_eur !== "number") return false;
         return true;
       });
+
+      if (sortMode === "closing_asc") {
+        rows.sort((a, b) => {
+          const ta = typeof a.ends_ts === "number" ? a.ends_ts : Number.POSITIVE_INFINITY;
+          const tb = typeof b.ends_ts === "number" ? b.ends_ts : Number.POSITIVE_INFINITY;
+          return ta - tb;
+        });
+      } else if (sortMode === "bid_desc") {
+        rows.sort((a, b) => (b.current_bid_eur ?? -1) - (a.current_bid_eur ?? -1));
+      } else if (sortMode === "price_desc") {
+        rows.sort((a, b) => (b.ref_price_eur ?? -1) - (a.ref_price_eur ?? -1));
+      }
+
+      return rows;
     }
 
     function fmtEur(v) {
@@ -261,10 +285,11 @@
           <td>${escapeHtml(r.bottle_ml)}</td>
           <td>${fmtEur(r.current_bid_eur)}</td>
           <td>${fmtEur(r.ref_price_eur)}</td>
+          <td>${escapeHtml(r.ends_raw || "—")}</td>
           <td>${escapeHtml(r.bucket || "catalog")}</td>
           <td>${r.url ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">Apri</a>` : "—"}</td>
         </tr>
-      `).join("") || `<tr><td colspan="7">Nessun lotto trovato (verifica il JSON caricato o i filtri).</td></tr>`;
+      `).join("") || `<tr><td colspan="8">Nessun lotto trovato (verifica il JSON caricato o i filtri).</td></tr>`;
     }
 
     function toCsv(rows) {
@@ -314,13 +339,13 @@
         meta.textContent = `Fonte: ${sourceName} (${count} lotti)${ts}`;
       } else {
         window.RADAR_DATA = { lots: [] };
-        meta.textContent = "Nessun JSON trovato nel repo — usa 'Carica lista JSON' o lancia Actions.";
+        meta.textContent = "Nessun JSON trovato nel repo — usa 'Carica lista JSON' o lancia lo script locale.";
       }
       render();
     }
 
     document.getElementById("btn-refresh").addEventListener("click", loadDataJson);
-    for (const id of ["search-input", "vintage-input", "ml-select", "bucket-select", "only-priced"]) {
+    for (const id of ["search-input", "vintage-input", "ml-select", "bucket-select", "sort-select", "only-priced"]) {
       document.getElementById(id).addEventListener("input", render);
       document.getElementById(id).addEventListener("change", render);
     }
