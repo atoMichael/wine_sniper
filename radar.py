@@ -1,3 +1,4 @@
+cat << 'EOF' > radar.py
 import json
 import os
 import re
@@ -5,10 +6,11 @@ from datetime import datetime, timezone
 from urllib.parse import quote_plus
 import httpx
 from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
 
 HEADERS = {
     "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
@@ -18,6 +20,8 @@ HEADERS = {
 CACHE_FILE = "cache_prezzi.json"
 OUT_FILE = "data.json"
 MIN_MARGIN_EUR = 15.0
+CATAWIKI_URL = "https://www.catawiki.com/it/c/443-vini"
+
 
 def load_json(path, default):
     if os.path.exists(path):
@@ -25,9 +29,11 @@ def load_json(path, default):
             return json.load(f)
     return default
 
+
 def save_json(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+
 
 def parse_price(text: str):
     if not text:
@@ -35,6 +41,7 @@ def parse_price(text: str):
     cleaned = text.replace(".", "").replace(",", ".")
     m = re.search(r"(\d+(?:\.\d{1,2})?)", cleaned)
     return float(m.group(1)) if m else None
+
 
 def get_market_price(wine_name: str, cache: dict, client: httpx.Client):
     key = wine_name.strip().lower()
@@ -61,45 +68,71 @@ def get_market_price(wine_name: str, cache: dict, client: httpx.Client):
         print(f"[ENO ERR] {e}")
     return None
 
-def fetch_catawiki_italian_wines(client: httpx.Client) -> list:
-    url = "https://www.catawiki.com/it/c/443-vini"
+
+def fetch_catawiki_wines_playwright() -> list:
     lots = []
-    try:
-        r = client.get(url, timeout=15.0)
-        print(f"[CW] status={r.status_code} len={len(r.text)} final_url={r.url}")
-        if r.status_code != 200:
-            return []
-        soup = BeautifulSoup(r.text, "html.parser")
-        links = soup.select('a[href*="/it/l/"]')
-        print(f"[CW] link trovati={len(links)}")
-        for a in links:
-            href = a["href"]
-            full_url = href if href.startswith("http") else f"https://www.catawiki.com{href}"
-            text = a.get_text(" ", strip=True)
-            bid = parse_price(text)
-            if bid and len(text) > 10:
-                title = re.sub(r"€\s*\d+.*", "", text).strip()[:80]
-                lots.append({
-                    "title": title,
-                    "current_bid": bid,
-                    "shipping": 18.0,
-                    "bottles": 1,
-                    "url": full_url,
-                })
-    except Exception as e:
-        print(f"[CW ERR] {e}")
+    seen_urls = set()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False)
+        context = browser.new_context(locale="it-IT")
+        page = context.new_page()
+        try:
+            resp = page.goto(CATAWIKI_URL, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(4000)
+            status = resp.status if resp else None
+            print(f"[CW] status={status} title={page.title()!r}")
+            if status != 200:
+                return []
+
+            anchors = page.locator('a[href*="/it/l/"]')
+            count = anchors.count()
+            print(f"[CW] link trovati={count}")
+
+            for i in range(count):
+                a = anchors.nth(i)
+                href = a.get_attribute("href") or ""
+                if not href:
+                    continue
+                full_url = href if href.startswith("http") else f"https://www.catawiki.com{href}"
+                if full_url in seen_urls:
+                    continue
+
+                text = " ".join((a.inner_text() or "").split())
+                bid = parse_price(text)
+                if bid and len(text) > 10:
+                    seen_urls.add(full_url)
+                    title = re.sub(r"€\s*\d+.*", "", text).strip()[:80]
+                    lots.append({
+                        "title": title,
+                        "current_bid": bid,
+                        "shipping": 18.0,
+                        "bottles": 1,
+                        "url": full_url,
+                    })
+        except Exception as e:
+            print(f"[CW ERR] {e}")
+        finally:
+            browser.close()
+
     return lots
+
 
 def main():
     cache = load_json(CACHE_FILE, {})
+    existing_out = load_json(OUT_FILE, {"updated_at": "", "count": 0, "deals": []})
     deals = []
-    raw_count = 0
     matched_count = 0
 
+    raw_lots = fetch_catawiki_wines_playwright()
+    raw_count = len(raw_lots)
+
+    if raw_count == 0:
+        print("[GUARD] raw_count=0: mantengo data.json invariato.")
+        return
+
     with httpx.Client(headers=HEADERS, follow_redirects=True) as client:
-        raw_lots = fetch_catawiki_italian_wines(client)
-        raw_count = len(raw_lots)
-        for lot in raw_lots[:25]:  # Limite prudente per non sforare i tempi del job
+        for lot in raw_lots[:25]:
             market_price = get_market_price(lot["title"], cache, client)
             if not market_price:
                 continue
@@ -127,9 +160,12 @@ def main():
         "count": len(deals),
         "raw_count": raw_count,
         "matched_count": matched_count,
-        "deals": deals
+        "deals": deals if deals else existing_out.get("deals", []),
     })
     print(f"[SUMMARY] raw={raw_count} matched={matched_count} deals={len(deals)}")
 
+
 if __name__ == "__main__":
     main()
+EOF
+python3 radar.py
