@@ -31,6 +31,7 @@ CATAWIKI_FEE_RATE = float(os.getenv("CATAWIKI_FEE_RATE", "0.09"))
 MIN_MARGIN_PCT = float(os.getenv("MIN_MARGIN_PCT", "25.0"))
 MAX_LOTS = int(os.getenv("MAX_LOTS", "60"))
 HEADLESS = os.getenv("PLAYWRIGHT_HEADLESS", "true").lower() != "false"
+SKIP_ENO = os.getenv("SKIP_ENO", "1").lower() in ("1", "true", "yes")
 
 
 async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) -> list[dict[str, Any]]:
@@ -42,7 +43,7 @@ async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) ->
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
         )
         context = await browser.new_context(
-            locale="en-GB",
+            locale="it-IT",
             viewport={"width": 1366, "height": 900},
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -54,10 +55,13 @@ async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) ->
         await page.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
-        await page.goto(url, wait_until="networkidle", timeout=60000)
+
+        resp = await page.goto(url, wait_until="networkidle", timeout=60000)
+        status = resp.status if resp else None
+        print(f"[CW] status={status} title={await page.title()!r}")
 
         # Prova a chiudere eventuale banner cookie
-        for label in ("Accept", "Accept all", "I agree", "Accetta"):
+        for label in ("Accept", "Accept all", "I agree", "Accetta", "Accetta tutto"):
             try:
                 btn = page.get_by_role("button", name=label).first
                 if await btn.is_visible(timeout=1500):
@@ -104,7 +108,7 @@ async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) ->
                 return out;
             }"""
         )
-        print(f"[DEBUG] Title={await page.title()!r} | URL={page.url} | raw_cards={len(raw_cards)}")
+        print(f"[CW] link trovati={len(raw_cards)}")
         await browser.close()
 
     for idx, card in enumerate(raw_cards[:limit], start=1):
@@ -151,6 +155,7 @@ def evaluate_lots(lots: list[dict[str, Any]], db_path: Path) -> tuple[list[dict[
         current_bid = lot["current_bid_eur"]
         wine_key = make_wine_key(title, vintage, bottle_ml)
 
+        # Anchor locale SQLite (opzionale: se non c'è, il lotto viene comunque salvato)
         anchor = lookup_sqlite_price(db_path, wine_key)
         market_price: float | None = None
         price_source = "none"
@@ -165,7 +170,10 @@ def evaluate_lots(lots: list[dict[str, Any]], db_path: Path) -> tuple[list[dict[
         bucket = "needs_review"
 
         if market_price is not None and market_price > 0:
-            max_bid_eur = round(market_price / (1.0 + CATAWIKI_FEE_RATE) * (1.0 - MIN_MARGIN_PCT / 100.0), 2)
+            max_bid_eur = round(
+                market_price / (1.0 + CATAWIKI_FEE_RATE) * (1.0 - MIN_MARGIN_PCT / 100.0),
+                2,
+            )
             if current_bid is not None and current_bid > 0:
                 effective_cost = current_bid * (1.0 + CATAWIKI_FEE_RATE)
                 margin_pct = round(((market_price - effective_cost) / market_price) * 100.0, 2)
@@ -196,6 +204,9 @@ async def main() -> None:
     init_sqlite_db(DB_PATH)
     lots = await fetch_catawiki_lots()
 
+    if SKIP_ENO:
+        print("[ENO] Disattivato (SKIP_ENO=1): salvo direttamente i lotti Catawiki.")
+
     deals, needs_review = evaluate_lots(lots, DB_PATH)
 
     # Guard-rail: non sovrascrivere data.json se lo scraping fallisce del tutto
@@ -217,6 +228,7 @@ async def main() -> None:
         "needs_review": needs_review,
     }
 
+    # Salvataggio garantito subito dopo la raccolta da Catawiki
     write_json_atomic(DATA_JSON_PATH, payload)
     exported = export_catawiki_files(payload, EXPORT_JSON_PATH, EXPORT_CSV_PATH)
     print(
