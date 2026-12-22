@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VinoSniper Radar</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-5xl mx-auto px-4 py-6">
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6 pb-4 border-b border-slate-800">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-amber-400">VinoSniper Radar</h1>
+        <p class="text-xs text-slate-400">Aste Catawiki filtrate vs prezzi minimi Enosearcher</p>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <span id="last-updated" class="text-slate-400">Aggiornamento: —</span>
+        <button onclick="loadDeals()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          Ricarica
+        </button>
+      </div>
+    </header>
+
+    <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400">Affari trovati</p>
+        <p id="kpi-count" class="text-2xl font-bold text-white mt-1">0</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400">Margine migliore</p>
+        <p id="kpi-best" class="text-2xl font-bold text-emerald-400 mt-1">0 €</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 col-span-2 sm:col-span-1">
+        <label class="text-xs text-slate-400 block mb-1" for="min-margin">Filtra margine minimo (€)</label>
+        <input id="min-margin" type="number" value="0" oninput="renderDeals()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm text-white focus:outline-none focus:border-amber-400" />
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="bg-slate-800/70 text-slate-300 text-xs uppercase tracking-wider">
+              <th class="px-4 py-3">Vino / Lotto</th>
+              <th class="px-4 py-3 text-right">Offerta</th>
+              <th class="px-4 py-3 text-right">Tot. CW</th>
+              <th class="px-4 py-3 text-right">Enosearcher</th>
+              <th class="px-4 py-3 text-right">Margine</th>
+              <th class="px-4 py-3 text-right">Max Bid</th>
+              <th class="px-4 py-3 text-center">Link</th>
+            </tr>
+          </thead>
+          <tbody id="deals-tbody" class="divide-y divide-slate-800">
+            <tr>
+              <td colspan="7" class="px-4 py-8 text-center text-slate-400">Caricamento dati...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let allDeals = [];
+
+    async function loadDeals() {
+      const tbody = document.getElementById('deals-tbody');
+      try {
+        const res = await fetch('./data.json?t=' + Date.now());
+        const data = await res.json();
+        allDeals = data.deals || [];
+
+        const updatedEl = document.getElementById('last-updated');
+        if (data.updated_at) {
+          const dt = new Date(data.updated_at);
+          updatedEl.textContent = 'Aggiornato: ' + dt.toLocaleString('it-IT');
+        } else {
+          updatedEl.textContent = 'In attesa della prima scansione';
+        }
+        renderDeals();
+      } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-rose-400">Errore nel caricamento di data.json</td></tr>';
+      }
+    }
+
+    function renderDeals() {
+      const minMargin = parseFloat(document.getElementById('min-margin').value) || 0;
+      const filtered = allDeals.filter(d => d.margin_eur >= minMargin);
+
+      document.getElementById('kpi-count').textContent = filtered.length;
+      const best = filtered.length ? Math.max(...filtered.map(d => d.margin_eur)) : 0;
+      document.getElementById('kpi-best').textContent = best.toFixed(0) + ' €';
+
+      const tbody = document.getElementById('deals-tbody');
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400">Nessun lotto sopra questa soglia al momento. Lancia il workflow su GitHub Actions!</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(d => `
+        <tr class="hover:bg-slate-800/40 transition">
+          <td class="px-4 py-3 font-medium text-slate-100 max-w-xs truncate" title="${d.title}">${d.title}</td>
+          <td class="px-4 py-3 text-right">${d.current_bid.toFixed(0)} €</td>
+          <td class="px-4 py-3 text-right text-slate-300">${d.total_catawiki.toFixed(0)} €</td>
+          <td class="px-4 py-3 text-right text-amber-300">${d.enosearcher_min.toFixed(0)} €</td>
+          <td class="px-4 py-3 text-right font-semibold text-emerald-400">+${d.margin_eur.toFixed(0)} € <span class="text-xs font-normal text-emerald-300/80">(${d.margin_pct}%)</span></td>
+          <td class="px-4 py-3 text-right text-sky-300 font-medium">${d.max_bid.toFixed(0)} €</td>
+          <td class="px-4 py-3 text-center">
+            <a href="${d.url}" target="_blank" rel="noopener" class="inline-block px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition">Asta</a>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    loadDeals();
+  </script>
+</body>
+</html>
