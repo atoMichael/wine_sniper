@@ -37,21 +37,43 @@ async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) ->
     lots: list[dict[str, Any]] = []
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=HEADLESS)
+        browser = await p.chromium.launch(
+            headless=HEADLESS,
+            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+        )
         context = await browser.new_context(
             locale="en-GB",
+            viewport={"width": 1366, "height": 900},
             user_agent=(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
+                "Chrome/128.0.0.0 Safari/537.36"
             ),
         )
         page = await context.new_page()
-        await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        await page.wait_for_timeout(4500)
+        await page.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+        )
+        await page.goto(url, wait_until="networkidle", timeout=60000)
+
+        # Prova a chiudere eventuale banner cookie
+        for label in ("Accept", "Accept all", "I agree", "Accetta"):
+            try:
+                btn = page.get_by_role("button", name=label).first
+                if await btn.is_visible(timeout=1500):
+                    await btn.click()
+                    await page.wait_for_timeout(1000)
+                    break
+            except Exception:
+                pass
+
+        try:
+            await page.wait_for_selector('a[href*="/l/"]', timeout=15000)
+        except Exception:
+            print(f"[DEBUG] Nessun a[href*='/l/'] trovato. Title={await page.title()!r} URL={page.url}")
 
         # Scroll leggero per idratare le card lazy-loaded
-        for _ in range(3):
+        for _ in range(4):
             await page.mouse.wheel(0, 1400)
             await page.wait_for_timeout(1200)
 
@@ -82,6 +104,7 @@ async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) ->
                 return out;
             }"""
         )
+        print(f"[DEBUG] Title={await page.title()!r} | URL={page.url} | raw_cards={len(raw_cards)}")
         await browser.close()
 
     for idx, card in enumerate(raw_cards[:limit], start=1):
@@ -93,7 +116,10 @@ async def fetch_catawiki_lots(url: str = CATAWIKI_URL, limit: int = MAX_LOTS) ->
         vintage = extract_vintage(title)
         bottle_ml = extract_bottle_ml(title)
 
-        bid_matches = re.findall(r"(?:€|EUR)\s*([0-9][0-9.,\s]*)|([0-9][0-9.,\s]*)\s*(?:€|EUR)", card["raw_text"])
+        bid_matches = re.findall(
+            r"(?:€|EUR)\s*([0-9][0-9.,\s]*)|([0-9][0-9.,\s]*)\s*(?:€|EUR)",
+            card["raw_text"],
+        )
         parsed_bids = [
             val for left, right in bid_matches
             if (val := parse_price_eur(left or right)) is not None and 5.0 <= val <= 50000.0
